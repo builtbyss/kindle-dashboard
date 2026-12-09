@@ -3,9 +3,10 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3 (prototype, sample data)';
+  var VERSION = '0.4 (live weather; tasks and calendar are sample data)';
   var KEY = 'tu.v1';
   var W = 600, H = 680;
+  var WX_EVERY = 30 * 60000;
 
   /* ---------- Small helpers ---------- */
   function $(sel, root) { return (root || document).querySelector(sel); }
@@ -54,6 +55,7 @@
     tasks: '<path d="M4 6.5l1.6 1.6L8.6 5M4 12.5l1.6 1.6 3-3.1M4 18.5l1.6 1.6 3-3.1M11.5 7H20M11.5 13H20M11.5 19H20"/>',
     habits: '<path d="M4 11.5V9a3 3 0 0 1 3-3h12.5M16.5 3l3 3-3 3M20 12.5V15a3 3 0 0 1-3 3H4.5M7.5 21l-3-3 3-3"/>',
     cloud: '<path d="M7 18.5h10a4 4 0 0 0 .5-7.97A5.5 5.5 0 0 0 7 11a3.75 3.75 0 0 0 0 7.5z"/><path d="M9.6 14.6l1.9 1.9 3.4-3.6"/>',
+    cloudoff: '<path d="M8.8 6.6A5.5 5.5 0 0 1 17.5 10.5a4 4 0 0 1 2.6 6.9M17 18.5H7a3.75 3.75 0 0 1-1.2-7.3"/><path d="M3 3l18 18"/>',
     shuffle: '<path d="M3 7h3.5c2 0 3.2 1 4.3 2.7l2.4 3.6C14.3 15 15.5 16 17.5 16H21M18 13l3 3-3 3M3 16h3.5c1.4 0 2.4-.5 3.2-1.3M14.3 8.3c.9-.8 1.9-1.3 3.2-1.3H21M18 4l3 3-3 3"/>',
     overthinking: '<path d="M12.2 12.6c0-.9-.7-1.5-1.5-1.5-1.2 0-2 1-2 2.3 0 1.7 1.4 3 3.3 3 2.4 0 4.2-1.9 4.2-4.4 0-3.1-2.5-5.4-5.6-5.4-3.8 0-6.6 3-6.6 6.7 0 4.4 3.5 7.7 8 7.7"/>',
     comparison: '<circle cx="8" cy="8" r="3"/><circle cx="16.5" cy="8" r="3"/><path d="M2.5 20c0-3.2 2.4-5.5 5.5-5.5s5.5 2.3 5.5 5.5M13.2 14.8c1-.2 2.1-.3 3.3-.3 3 0 5 2.3 5 5.5"/>',
@@ -172,15 +174,34 @@
     return '<button type="button" class="chk' + (on ? ' on' : '') + '" data-act="' + act + '" data-id="' + id + '" aria-pressed="' + on + '" aria-label="' + (on ? 'Mark not done: ' : 'Mark done: ') + esc(label) + '"></button>';
   }
 
+  var WMO = { 0: 'Clear', 1: 'Mainly clear', 2: 'Partly cloudy', 3: 'Overcast', 45: 'Fog', 48: 'Freezing fog',
+    51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle',
+    61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain',
+    71: 'Light snow', 73: 'Snow', 75: 'Heavy snow', 77: 'Snow grains', 80: 'Light showers', 81: 'Showers', 82: 'Heavy showers',
+    85: 'Snow showers', 86: 'Heavy snow showers', 95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail' };
+  function weatherHtml() {
+    var p = state.settings.place, w = state.weather;
+    if (!p) { return '<button type="button" class="wx wx-set" data-act="settings">Set weather location</button>'; }
+    if (!w) { return '<div class="wx"><div class="wx-t">–°</div><div class="wx-d"><b>Loading</b><span>' + esc(p.name) + '</span></div></div>'; }
+    return '<div class="wx" aria-label="Weather in ' + esc(p.name) + '"><div class="wx-t">' + deg(w.temp) + '</div><div class="wx-d"><b>' + (WMO[w.code] || 'Unknown') + '</b>' +
+      '<span>↑' + deg(w.hi) + ' ↓' + deg(w.lo) + '</span></div></div>';
+  }
+  function deg(v) { var r = Math.round(v); return (r < 0 ? '−' + (-r) : String(r)) + '°'; }
+  function localClockOf(ms) { return fmtTime(minsOf(new Date(ms + state.settings.offsetMin * 60000)), true); }
+  function syncHtml() {
+    var n = state.net, off = n && n.ok === false;
+    var t = n && n.lastOk ? localClockOf(n.lastOk) : '';
+    var label = (off ? 'Offline' : 'Status') + (t ? ', last updated ' + t : '') + (state.sample ? '. Tasks, calendar, focus and habits are sample data' : '') + '. Open status and settings.';
+    return '<button type="button" class="sync" data-act="settings" aria-label="' + label + '">' + icon(off ? 'cloudoff' : 'cloud') +
+      (t ? '<span>' + t + '</span>' : '') + (state.sample ? '<span class="smp">sample</span>' : '') + '</button>';
+  }
   function renderHeader() {
     var d = nowLocal();
     var dateTxt = DAY_SHORT[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTH_SHORT[d.getUTCMonth()];
     $('#hd').innerHTML =
       '<div><div class="clock" id="clock">' + clockHtml(d) + '</div>' +
-      '<div class="date"><span id="dateTxt">' + dateTxt + '</span>' +
-      '<button type="button" class="sync" data-act="settings" aria-label="Status and settings. Showing sample data.">' + icon('cloud') + '<span>sample</span></button></div></div>' +
-      '<h1 class="title">Today, Unfolding</h1>' +
-      '<div class="wx" aria-label="Weather, sample"><div class="wx-t">24°</div><div class="wx-d"><b>Hazy sunshine</b><span>↑27° ↓13°</span></div></div>';
+      '<div class="date"><span id="dateTxt">' + dateTxt + '</span>' + syncHtml() + '</div></div>' +
+      '<h1 class="title">Today, Unfolding</h1>' + weatherHtml();
   }
   function clockHtml(d) {
     var h = d.getUTCHours();
@@ -540,21 +561,118 @@
     openSheet({ title: title, body: '<p>' + esc(label) + '</p>', cancelLabel: 'Keep', saveLabel: 'Remove', onSave: function () { fn(); return true; } });
   }
 
-  var resetArmed = false;
+  var resetArmed = false, placeResults = [];
   function settingsSheet() {
-    resetArmed = false;
-    var s = state.settings;
+    resetArmed = false; placeResults = [];
+    var st = state.settings, p = st.place, w = state.weather, fs = isFullscreen();
     openSheet({
       title: 'Status and settings',
       saveLabel: null, cancelLabel: 'Close',
       body:
-        '<div class="setrow"><span>Data</span><span class="val">Sample data, not connected yet</span></div>' +
+        '<div class="setrow"><span>Weather location</span><span class="val">' + (p ? esc(placeLabel(p)) : 'Not set') + '</span></div>' +
+        '<div class="field two"><label class="field"><span class="vh">Search for a city</span><input id="fPlace" type="text" placeholder="Search for a city" autocomplete="off" maxlength="60"></label>' +
+        '<div><button type="button" class="btn" data-act="place-find">Find</button></div></div>' +
+        '<div id="placeList"></div>' +
+        '<div class="setrow"><span>Weather</span><span class="val">' + (w ? 'Updated ' + localClockOf(w.at) : (p ? 'Not loaded yet' : 'Set a location first')) +
+          (p ? '<button type="button" class="btn" data-act="wx-now">Update now</button>' : '') + '</span></div>' +
+        '<div class="setrow"><span>Time zone</span><span class="val"><button type="button" class="btn" data-act="tz" data-d="-30" aria-label="Earlier by 30 minutes">−</button><b id="tzVal">' + offsetLabel(st.offsetMin) + '</b><button type="button" class="btn" data-act="tz" data-d="30" aria-label="Later by 30 minutes">+</button></span></div>' +
+        '<p class="small">' + (st.offsetSource === 'weather' ? 'Set automatically from your weather location.' : 'Set by hand. It updates automatically once weather loads.') + '</p>' +
+        '<div class="setrow"><span>Browser bar</span><button type="button" class="btn" data-act="fullscreen">' + (fs ? 'Show browser bar' : 'Hide browser bar') + '</button></div>' +
+        '<div class="setrow"><span>Data</span><span class="val">' + (state.sample ? 'Tasks, calendar, focus and habits are sample data' : 'Your data') + '</span></div>' +
         '<div class="setrow"><span>Saved on this Kindle</span><span class="val">' + (storageOk ? 'Yes' : 'No, saving failed') + '</span></div>' +
-        '<div class="setrow"><span>Time zone</span><span class="val"><button type="button" class="btn" data-act="tz" data-d="-30" aria-label="Earlier by 30 minutes">−</button><b id="tzVal">' + offsetLabel(s.offsetMin) + '</b><button type="button" class="btn" data-act="tz" data-d="30" aria-label="Later by 30 minutes">+</button></span></div>' +
-        '<p class="small">The Kindle browser reports UTC, so the clock adds this offset. Once live weather is connected, it will be set automatically.</p>' +
         '<div class="setrow"><span>Start over with fresh sample data</span><button type="button" class="btn" data-act="reset" id="resetBtn">Reset</button></div>' +
         '<div class="setrow"><span>Version</span><span class="val">' + VERSION + '</span></div>' +
-        '<p class="small">Weather data by Open-Meteo.com (CC BY 4.0), once live weather is connected. Fonts: Newsreader and Source Sans 3 (SIL Open Font License).</p>'
+        '<p class="small">Weather data by Open-Meteo.com (CC BY 4.0). City search by Open-Meteo geocoding (GeoNames). Fonts: Newsreader and Source Sans 3 (SIL Open Font License).</p>'
+    });
+  }
+  function placeLabel(p) { return [p.name, p.region, p.country].filter(function (x) { return x; }).join(', '); }
+  function findPlaces() {
+    var q = val('fPlace'), box = document.getElementById('placeList');
+    if (!box) { return; }
+    if (q.length < 2) { sheetError('Type at least two letters of a city name.'); return; }
+    box.innerHTML = '<p class="small">Searching…</p>';
+    getJSON('https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name=' + encodeURIComponent(q), 20000).then(function (d) {
+      placeResults = (d && d.results) || [];
+      if (!placeResults.length) { box.innerHTML = '<p class="small">No places found. Check the spelling or try a nearby larger city.</p>'; return; }
+      box.innerHTML = '<div class="chips">' + placeResults.map(function (r, i) {
+        return '<button type="button" class="chip" data-act="place-pick" data-i="' + i + '">' + esc([r.name, r.admin1, r.country].filter(function (x) { return x; }).join(', ')) + '</button>';
+      }).join('') + '</div>';
+    }).catch(function () { box.innerHTML = '<p class="small">Couldn’t search right now. Check the Wi-Fi and try again.</p>'; });
+  }
+  function pickPlace(i) {
+    var r = placeResults[i];
+    if (!r) { return; }
+    state.settings.place = { name: r.name, region: r.admin1 || '', country: r.country || '', lat: +r.latitude, lon: +r.longitude };
+    state.weather = null; save(); closeSheet(); renderHeader();
+    toast('Loading weather for ' + r.name);
+    refreshWeather(true);
+  }
+
+  /* ---------- Full screen (works only if the Kindle browser allows it) ---------- */
+  function isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+  function toggleFullscreen() {
+    var el = document.documentElement;
+    try {
+      if (isFullscreen()) {
+        var ex = document.exitFullscreen || document.webkitExitFullscreen;
+        if (ex) { ex.call(document); }
+        closeSheet(); return;
+      }
+      var fn = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (!fn) { sheetError('This browser can’t hide its bar.'); return; }
+      var r = fn.call(el);
+      if (r && r.then) { r.then(function () { closeSheet(); }, function () { sheetError('The browser refused to hide its bar.'); }); }
+      else { closeSheet(); }
+    } catch (e) { sheetError('The browser refused to hide its bar.'); }
+  }
+  function fitHeight() {
+    var h = Math.max(680, Math.min(window.innerHeight || 680, 900));
+    if (h !== H) { H = h; $('#app').style.height = h + 'px'; keepEventInView(nowNext()); }
+  }
+
+  /* ---------- Network and live weather ---------- */
+  function getJSON(url, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var x = new XMLHttpRequest();
+      x.open('GET', url, true);
+      x.timeout = timeoutMs || 20000;
+      x.onload = function () {
+        if (x.status >= 200 && x.status < 300) {
+          try { resolve(JSON.parse(x.responseText)); } catch (e) { reject(new Error('Unreadable response')); }
+        } else { reject(new Error('Status ' + x.status)); }
+      };
+      x.onerror = function () { reject(new Error('Network error')); };
+      x.ontimeout = function () { reject(new Error('Timed out')); };
+      x.send();
+    });
+  }
+  var wxTimer = null, wxBusy = false, wxFails = 0;
+  function scheduleWeather(ms) {
+    clearTimeout(wxTimer);
+    wxTimer = setTimeout(function () { refreshWeather(true); }, Math.max(15000, ms));
+  }
+  function refreshWeather(force) {
+    var p = state.settings.place, w = state.weather;
+    if (!p || wxBusy) { return; }
+    if (!force && w && Date.now() - w.at < WX_EVERY - 60000) { scheduleWeather(w.at + WX_EVERY - Date.now()); return; }
+    wxBusy = true;
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + p.lat.toFixed(3) + '&longitude=' + p.lon.toFixed(3) +
+      '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1';
+    getJSON(url, 25000).then(function (d) {
+      if (!d || !d.current || !d.daily || typeof d.utc_offset_seconds !== 'number') { throw new Error('Unexpected weather data'); }
+      wxBusy = false; wxFails = 0;
+      var off = Math.round(d.utc_offset_seconds / 60), offChanged = off !== state.settings.offsetMin;
+      state.weather = { temp: d.current.temperature_2m, code: d.current.weather_code, hi: d.daily.temperature_2m_max[0], lo: d.daily.temperature_2m_min[0], at: Date.now() };
+      state.settings.offsetMin = off; state.settings.offsetSource = 'weather';
+      state.net = { ok: true, lastOk: Date.now() };
+      save();
+      if (offChanged) { ensureToday(); renderAll(); scheduleMinute(); } else { renderHeader(); }
+      scheduleWeather(WX_EVERY);
+    }).catch(function () {
+      wxBusy = false; wxFails++;
+      state.net = { ok: false, lastOk: state.net ? state.net.lastOk : 0 };
+      save(); renderHeader();
+      scheduleWeather(Math.min(WX_EVERY, 5 * 60000 * Math.pow(2, wxFails - 1)));
     });
   }
 
@@ -591,6 +709,10 @@
       case 'add-event': eventForm(null); break;
       case 'add-habit': habitForm(null); break;
       case 'settings': settingsSheet(); break;
+      case 'place-find': findPlaces(); break;
+      case 'place-pick': pickPlace(+a.getAttribute('data-i')); break;
+      case 'wx-now': closeSheet(); toast('Updating weather'); refreshWeather(true); break;
+      case 'fullscreen': toggleFullscreen(); break;
       case 'due-chip': {
         dueChoice = a.getAttribute('data-due') || null;
         Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (c) { c.setAttribute('aria-pressed', String(c === a)); });
@@ -622,6 +744,7 @@
       if (sheet) { closeSheet(); return; }
       if (menu) { var op = closeMenu(); if (op) { op.focus(); } }
     }
+    if (e.key === 'Enter' && sheet && e.target.id === 'fPlace') { e.preventDefault(); findPlaces(); return; }
     if (e.key === 'Enter' && sheet && e.target.tagName === 'INPUT') {
       e.preventDefault();
       if (sheet.onSave && sheet.onSave()) { closeSheet(); }
@@ -651,7 +774,7 @@
     }
     scheduleMinute();
   }
-  function wake() { ensureToday(); renderAll(); scheduleMinute(); }
+  function wake() { ensureToday(); renderAll(); scheduleMinute(); fitHeight(); refreshWeather(false); }
   setInterval(function () {
     var n = Date.now();
     if (n - lastTick > 90000) { wake(); }
@@ -674,7 +797,12 @@
   else { seed(330); save(); }
   ensureToday();
   renderAll();
+  fitHeight();
   scheduleMinute();
+  refreshWeather(false);
+  window.addEventListener('resize', fitHeight);
+  document.addEventListener('fullscreenchange', fitHeight);
+  document.addEventListener('webkitfullscreenchange', fitHeight);
   document.getElementById('app').addEventListener('click', onClick);
   document.addEventListener('keydown', onKey);
 })();

@@ -28,6 +28,10 @@ button{cursor:pointer}
 .date{font-family:var(--f-label);font-size:var(--fl);color:var(--muted);margin-top:3px;white-space:nowrap;display:flex;align-items:center;gap:8px}
 .sync{display:inline-flex;align-items:center;gap:4px;min-height:28px;padding:0 2px;margin:-6px 0;border:0;background:none;font-family:var(--f-label);font-size:var(--fl);color:var(--muted);font-variant-numeric:tabular-nums}
 .sync svg{width:16px;height:16px}
+.sync .smp{font-style:italic;margin-left:2px}
+.wx-set{border:var(--lw2) dashed var(--muted);border-radius:4px;background:none;min-height:36px;padding:0 10px;font-family:var(--f-label);font-size:var(--fl);color:var(--muted)}
+#placeList .chips{margin-top:-2px}
+#placeList .chip{text-align:left}
 .wx{justify-self:end;display:flex;gap:8px;align-items:center;white-space:nowrap}
 .wx-t{font-family:var(--f-head);font-size:calc(var(--fc) * .62);line-height:1;font-variant-numeric:lining-nums}
 .wx-d{font-family:var(--f-label);font-size:var(--fl);line-height:1.25;color:var(--muted);display:flex;flex-direction:column}

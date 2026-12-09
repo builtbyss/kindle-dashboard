@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.open-meteo.com; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Kindle test page</title>
+<link rel="stylesheet" href="probe.css">
+<script src="tests/t-es2015.js"></script>
+<script src="tests/t-es2017.js"></script>
+<script src="tests/t-es2020.js"></script>
+</head>
+<body>
+<h1>Kindle test page</h1>
+<p class="lead">This page checks what your Kindle’s browser can do before the dashboard is built. It collects nothing about you and sends nothing back. The only outside request is a weather test for a fixed point in the ocean (0°, 0°). Results stay on this screen.</p>
+<noscript><p class="big">JavaScript is turned off in this browser, so the tests can’t run.</p></noscript>
+
+<h2>Summary</h2>
+<table id="t-sum"></table>
+<p id="visitNote"></p>
+
+<h2>What to do</h2>
+<ol>
+  <li>Hold the Kindle the way it will sit on your desk. If the browser lets you switch to landscape, do that, then press <b>Measure screen again</b>.</li>
+  <li>Take a photo of the Summary, then scroll down and photograph each section.</li>
+  <li>Close the browser, open it again, and reload this page. The visit list should now show 2 visits.</li>
+  <li>Restart the Kindle (hold the power button, choose Restart), open this page again, and check the visit list.</li>
+  <li>Leave this page open until the Kindle goes to sleep. Wait at least 15 minutes, wake it, and check “Sleep and timers”.</li>
+  <li>Try the tap buttons and the scroll box near the bottom, then send me the photos.</li>
+</ol>
+<button type="button" id="btnMeasure">Measure screen again</button>
+
+<h2>Screen and browser</h2>
+<table id="t-screen"></table>
+
+<h2>JavaScript and layout features</h2>
+<table id="t-js"></table>
+
+<h2>Saved data</h2>
+<table id="t-store"></table>
+<p><b>Visits recorded on this Kindle</b> (newest first):</p>
+<ol id="visits"></ol>
+
+<h2>Clock and time zone</h2>
+<table id="t-time"></table>
+
+<h2>Network</h2>
+<table id="t-net"></table>
+<button type="button" id="btnNet">Run network test again</button>
+
+<h2>Sleep and timers</h2>
+<p>A timer ticks every 20 seconds. Any gap longer than a minute means the page was paused, usually because the Kindle slept.</p>
+<table id="t-sleep"></table>
+<p><b>Pauses detected</b> (newest first):</p>
+<ol id="gaps"></ol>
+
+<h2>Text sizes</h2>
+<p>Judge these on the Kindle, at arm’s length on your desk. The dashboard will use its own fonts later; these are the Kindle’s built-in ones.</p>
+<table class="spec" id="t-spec"></table>
+
+<h2>Greys and lines</h2>
+<p>Count how many separate shades you can tell apart, from black to white.</p>
+<div class="greys" id="greys"></div>
+<div id="lines"></div>
+
+<h2>Tapping and scrolling</h2>
+<p>Tap each square five times. The counts show whether small targets register reliably.</p>
+<div class="taps" id="taps"></div>
+<p id="tapNote"></p>
+<div class="scrollbox" id="scrollbox"></div>
+<p id="scrollNote">Try scrolling inside the box above.</p>
+
+<h2>Start over</h2>
+<p>This clears only what this test page saved on the Kindle.</p>
+<button type="button" id="btnReset">Clear test data</button>
+<p id="resetNote"></p>
+
+<script src="probe.js"></script>
+</body>
+</html>

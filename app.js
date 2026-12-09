@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5 (live weather, Google Calendar and Tasks)';
+  var VERSION = '0.6 (weather, Google Calendar, Tasks, Focus list and habits sheet)';
   var KEY = 'tu.v1';
   var CONFIG = window.TU_CONFIG || {};
   var SYNC_EVERY = 5 * 60000;
@@ -226,7 +226,7 @@
     var h = head('focus', 'Today’s focus', f.length ? done + ' of ' + f.length + ' done' : '', 'focus') + '<div class="sec-b"><ol class="list">';
     f.forEach(function (x, i) {
       h += '<li class="row' + (x.done ? ' done' : '') + '">' + chk('focus-toggle', x.id, x.done, x.text) +
-        '<span class="num">' + (i + 1) + '</span><span class="rtxt">' + esc(x.text) + '</span>' + more('focus', x.id, x.text) + '</li>';
+        '<span class="num">' + (i + 1) + '</span><span class="rtxt">' + esc(x.text) + (x.pending ? '<span class="pend">pending</span>' : '') + '</span>' + more('focus', x.id, x.text) + '</li>';
     });
     h += '</ol>';
     if (f.length < 3) { h += '<button type="button" class="addrow" data-act="add-focus"><span class="plus" aria-hidden="true">+</span>Add a priority</button>'; }
@@ -420,14 +420,25 @@
     if (m.type === 'focus') {
       var fi = find(state.focus, m.id);
       if (fi < 0) { return; }
-      if (k === 'edit') { focusForm(state.focus[fi]); }
+      var fItem = state.focus[fi];
+      if (k === 'edit') { focusForm(fItem); }
       else if (k === 'up' || k === 'down') {
         var to = k === 'up' ? fi - 1 : fi + 1;
         if (to < 0 || to >= state.focus.length) { toast(k === 'up' ? 'Already at the top' : 'Already at the bottom'); return; }
-        var tmp = state.focus[fi]; state.focus[fi] = state.focus[to]; state.focus[to] = tmp;
-        save(); renderFocus();
+        if (focusSynced()) {
+          var prevId = k === 'up' ? (fi >= 2 ? state.focus[fi - 2].id : null) : state.focus[fi + 1].id;
+          enqueue({ kind: 'task', type: 'move', id: fItem.id, list: focusList(), data: { previous: prevId } });
+        } else {
+          var tmp = state.focus[fi]; state.focus[fi] = state.focus[to]; state.focus[to] = tmp;
+          save();
+        }
+        renderFocus();
       } else if (k === 'remove') {
-        confirmRemove('Remove this priority?', state.focus[fi].text, function () { state.focus.splice(find(state.focus, m.id), 1); save(); renderFocus(); toast('Priority removed'); });
+        confirmRemove('Remove this priority?', fItem.text, function () {
+          if (focusSynced()) { enqueue({ kind: 'task', type: 'delete', id: fItem.id, list: focusList(), data: {} }); }
+          else { state.focus.splice(find(state.focus, m.id), 1); save(); }
+          renderFocus(); toast('Priority removed');
+        });
       }
     } else if (m.type === 'event') {
       var ei = find(state.events.list, m.id);
@@ -460,10 +471,14 @@
       if (hi < 0) { return; }
       if (k === 'rename') { habitForm(state.habits.list[hi]); }
       else if (k === 'remove') {
-        confirmRemove('Remove this habit?', state.habits.list[hi].name + '. Its ticks for this week go too.', function () {
-          state.habits.list.splice(find(state.habits.list, m.id), 1);
-          Object.keys(state.habits.weeks).forEach(function (wk) { delete state.habits.weeks[wk][m.id]; });
-          save(); renderHabits(); toast('Habit removed');
+        confirmRemove('Remove this habit?', state.habits.list[hi].name + (habitsSynced() ? '. Its row and all its ticks are removed from the habits sheet too.' : '. Its ticks go too.'), function () {
+          if (habitsSynced()) { enqueue({ kind: 'habit', type: 'delete', id: m.id, data: {} }); }
+          else {
+            state.habits.list.splice(find(state.habits.list, m.id), 1);
+            Object.keys(state.habits.weeks).forEach(function (wk) { delete state.habits.weeks[wk][m.id]; });
+            save();
+          }
+          renderHabits(); toast('Habit removed');
         });
       }
     }
@@ -475,7 +490,7 @@
     closeMenu();
     sheet = opts;
     $('#layer').innerHTML =
-      '<button type="button" class="scrim" data-act="sheet-cancel" aria-label="Close" tabindex="-1"></button>' +
+      '<button type="button" class="scrim"' + (opts.noScrimClose ? '' : ' data-act="sheet-cancel"') + ' aria-label="Close" tabindex="-1"></button>' +
       '<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetT"><h2 id="sheetT">' + opts.title + '</h2>' + opts.body +
       '<p class="err" id="sheetErr" role="alert"></p><div class="btns">' +
       (opts.noCancel ? '' : '<button type="button" class="btn" data-act="sheet-cancel">' + (opts.cancelLabel || 'Cancel') + '</button>') +
@@ -492,6 +507,8 @@
     return '<label class="field"><span>' + label + '</span><input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(value || '') + '"' + (extra || '') + ' autocomplete="off"></label>';
   }
 
+  function focusSynced() { return connected() && !!focusList(); }
+  function habitsSynced() { return connected() && !!(state.raw && state.raw.habits); }
   function focusForm(item) {
     openSheet({
       title: item ? 'Edit priority' : 'Add a priority',
@@ -499,8 +516,12 @@
       onSave: function () {
         var t = val('fText');
         if (!t) { sheetError('Write the priority first.'); return false; }
-        if (item) { item.text = t; } else { state.focus.push({ id: uid(), text: t, done: false }); }
-        save(); renderFocus(); toast(item ? 'Priority updated' : 'Priority added');
+        if (focusSynced()) {
+          if (item) { enqueue({ kind: 'task', type: 'update', id: item.id, list: focusList(), data: { title: t } }); }
+          else { enqueue({ kind: 'task', type: 'add', id: 'tmp-' + uid(), list: focusList(), data: { title: t, done: false, atEnd: true } }); }
+        } else if (item) { item.text = t; save(); }
+        else { state.focus.push({ id: uid(), text: t, done: false }); save(); }
+        renderFocus(); toast(item ? 'Priority updated' : 'Priority added');
         return true;
       }
     });
@@ -586,13 +607,17 @@
       onSave: function () {
         var n = val('fText');
         if (!n) { sheetError('Write the habit name first.'); return false; }
-        if (item) { item.name = n; }
+        if (habitsSynced()) {
+          if (item) { enqueue({ kind: 'habit', type: 'update', id: item.id, data: { name: n } }); }
+          else { enqueue({ kind: 'habit', type: 'add', id: 'tmp-' + uid(), data: { name: n, weekStart: weekStart(today()), days: [0, 0, 0, 0, 0, 0, 0] } }); }
+        } else if (item) { item.name = n; save(); }
         else {
           var h = { id: uid(), name: n };
           state.habits.list.push(h);
           state.habits.weeks[weekStart(today())][h.id] = [0, 0, 0, 0, 0, 0, 0];
+          save();
         }
-        save(); renderHabits(); toast(item ? 'Habit renamed' : 'Habit added');
+        renderHabits(); toast(item ? 'Habit renamed' : 'Habit added');
         return true;
       }
     });
@@ -732,11 +757,12 @@
 
   /* Server data plus unsent local changes = what the screen shows. */
   function deriveTasks() {
-    var list = ((state.raw && state.raw.tasks) || []).map(function (t) {
+    var fl = focusList();
+    var list = ((state.raw && state.raw.tasks) || []).filter(function (t) { return !fl || t.list !== fl; }).map(function (t) {
       return { id: t.id, list: t.list, text: t.title, due: t.due || null, done: !!t.done, src: 'google' };
     });
     state.outbox.forEach(function (op) {
-      if (op.kind !== 'task') { return; }
+      if (op.kind !== 'task' || (fl && op.list === fl)) { return; }
       if (op.type === 'add') {
         list.push({ id: op.id, list: op.list, text: op.data.title, due: op.data.due || null, done: !!op.data.done, src: 'google', pending: true });
         return;
@@ -779,10 +805,64 @@
     });
     return list;
   }
+  function focusList() { return state.raw && state.raw.focusList; }
+  function deriveFocus() {
+    var fl = focusList();
+    if (!fl) { return state.focus; }
+    var list = state.raw.tasks.filter(function (t) { return t.list === fl; })
+      .sort(function (a, b) { return a.pos < b.pos ? -1 : a.pos > b.pos ? 1 : 0; })
+      .map(function (t) { return { id: t.id, list: fl, text: t.title, done: !!t.done }; });
+    state.outbox.forEach(function (op) {
+      if (op.kind !== 'task' || op.list !== fl) { return; }
+      if (op.type === 'add') { list.push({ id: op.id, list: fl, text: op.data.title, done: !!op.data.done, pending: true }); return; }
+      var i = find(list, op.id);
+      if (i < 0) { return; }
+      if (op.type === 'delete') { list.splice(i, 1); return; }
+      var t = list[i];
+      if (op.type === 'move') {
+        list.splice(i, 1);
+        var at = op.data.previous ? find(list, op.data.previous) + 1 : 0;
+        list.splice(at, 0, t); t.pending = true; return;
+      }
+      if ('title' in op.data) { t.text = op.data.title; }
+      if ('done' in op.data) { t.done = op.data.done; }
+      t.pending = true;
+    });
+    return list.slice(0, 3);
+  }
+  function deriveHabits() {
+    var rh = state.raw && state.raw.habits;
+    if (!rh) { return state.habits; }
+    var list = rh.list.map(function (h) { return { id: h.id, name: h.name }; });
+    var days = {};
+    Object.keys(rh.days || {}).forEach(function (k) { days[k] = rh.days[k].slice(); });
+    state.outbox.forEach(function (op) {
+      if (op.kind !== 'habit') { return; }
+      if (op.type === 'add') {
+        list.push({ id: op.id, name: op.data.name, pending: true });
+        days[op.id] = op.data.weekStart === rh.weekStart && op.data.days ? op.data.days.slice() : [0, 0, 0, 0, 0, 0, 0];
+        return;
+      }
+      var i = find(list, op.id);
+      if (i < 0) { return; }
+      if (op.type === 'delete') { list.splice(i, 1); delete days[op.id]; return; }
+      if (op.type === 'update') { list[i].name = op.data.name; list[i].pending = true; return; }
+      if (op.type === 'set' && op.data.weekStart === rh.weekStart) {
+        if (!days[op.id]) { days[op.id] = [0, 0, 0, 0, 0, 0, 0]; }
+        days[op.id][op.data.j] = op.data.done ? 1 : 0;
+      }
+    });
+    var weeks = {}; weeks[rh.weekStart] = days;
+    return { list: list, weeks: weeks };
+  }
   function rederive() {
     if (!connected()) { return; }
     state.tasks = deriveTasks();
     state.events = { date: today(), list: deriveEvents() };
+    state.focus = deriveFocus();
+    state.habits = deriveHabits();
+    var ws = weekStart(today());
+    if (!state.habits.weeks[ws]) { state.habits.weeks[ws] = {}; }
   }
 
   /* Queue a change, show it at once, and send it soon. Unsent changes survive restarts. */
@@ -791,19 +871,34 @@
       var adds = state.outbox.filter(function (o) { return o.type === 'add' && o.id === op.id; });
       if (adds.length) {
         if (op.type === 'delete') { state.outbox = state.outbox.filter(function (o) { return o !== adds[0]; }); }
+        else if (op.type === 'move') { toast('Wait a moment until it has synced, then move it'); return; }
+        else if (op.type === 'set') {
+          adds[0].data.weekStart = op.data.weekStart;
+          if (!adds[0].data.days) { adds[0].data.days = [0, 0, 0, 0, 0, 0, 0]; }
+          adds[0].data.days[op.data.j] = op.data.done ? 1 : 0;
+        }
         else { Object.assign(adds[0].data, op.data); }
         save(); rederive(); updateSync(); scheduleFlush(); return;
       }
     }
-    var same = op.type === 'update' && state.outbox.filter(function (o) { return o.kind === op.kind && o.type === 'update' && o.id === op.id; })[0];
+    var same = (op.type === 'update' || op.type === 'set') && state.outbox.filter(function (o) {
+      return o.kind === op.kind && o.type === op.type && o.id === op.id && (op.type !== 'set' || o.data.date === op.data.date);
+    })[0];
     if (same) { Object.assign(same.data, op.data); }
     else { op.at = Date.now(); state.outbox.push(op); }
     save(); rederive(); updateSync(); scheduleFlush();
   }
   function opRequest(op) {
     var d = op.data;
+    if (op.kind === 'habit') {
+      if (op.type === 'add') { return { action: 'habit.add', name: d.name, weekStart: d.weekStart, days: d.days || null }; }
+      if (op.type === 'update') { return { action: 'habit.rename', id: op.id, name: d.name }; }
+      if (op.type === 'delete') { return { action: 'habit.delete', id: op.id }; }
+      return { action: 'habit.set', id: op.id, date: d.date, done: !!d.done };
+    }
     if (op.kind === 'task') {
-      if (op.type === 'add') { return { action: 'task.add', list: op.list, title: d.title, due: d.due || null, done: !!d.done }; }
+      if (op.type === 'add') { return { action: 'task.add', list: op.list, title: d.title, due: d.due || null, done: !!d.done, atEnd: !!d.atEnd }; }
+      if (op.type === 'move') { return { action: 'task.move', list: op.list, id: op.id, previous: d.previous || null }; }
       if (op.type === 'delete') { return { action: 'task.delete', list: op.list, id: op.id }; }
       var r = { action: 'task.update', list: op.list, id: op.id };
       if ('title' in d) { r.title = d.title; }
@@ -834,15 +929,18 @@
   function syncGoogle(force) {
     if (!connected() || gBusy) { return; }
     gBusy = true;
-    flushOutbox().then(function () { return api({ action: 'data', force: !!force }); }).then(function (res) {
+    flushOutbox().then(function () { return api({ action: 'data', force: !!force, today: today() }); }).then(function (res) {
       if (!res || !res.ok) { throw new Error((res && res.error) || 'Sync failed'); }
       gBusy = false; gFails = 0;
       var before = JSON.stringify([state.tasks, state.events.list]);
-      state.raw = { tasks: res.tasks || [], events: res.events || [], defaultList: res.defaultList || null };
+      var beforeAll = JSON.stringify([state.tasks, state.events.list, state.focus, state.habits]);
+      state.raw = { tasks: res.tasks || [], events: res.events || [], defaultList: res.defaultList || null, focusList: res.focusList || null, habits: res.habits || null };
       state.net = { ok: true, lastOk: Date.now() }; state.authError = false;
       rederive(); save();
-      if (JSON.stringify([state.tasks, state.events.list]) !== before) { renderTasks(); renderSchedule(); }
+      var before2 = JSON.stringify([state.tasks, state.events.list, state.focus, state.habits]);
+      if (JSON.stringify([state.tasks, state.events.list]) !== before || before2 !== beforeAll) { renderTasks(); renderSchedule(); renderFocus(); renderHabits(); }
       updateSync();
+      offerCopy();
       scheduleGoogle(state.outbox.length ? 30000 : SYNC_EVERY);
     }).catch(function (err) {
       gBusy = false; gFails++;
@@ -865,6 +963,7 @@
       (n && n.lastOk ? 'Connected. Last synced ' + localClockOf(n.lastOk) + (n.ok === false ? ', offline now' : '') : 'Connected. Waiting for the first sync');
     var pend = state.outbox.length ? '<p class="small">' + state.outbox.length + ' change' + (state.outbox.length > 1 ? 's' : '') + ' waiting to be sent.</p>' : '';
     return '<div class="setrow"><span>Google</span><span class="val">' + st + '</span></div>' + pend +
+      '<p class="small">Today’s focus shows the first three items of your “Focus” list in Google Tasks. Habits are saved in the Google Sheet “Today, Unfolding: Habits”.</p>' +
       '<div class="btns"><button type="button" class="btn" data-act="g-disconnect">Disconnect</button><button type="button" class="btn primary" data-act="g-sync">Sync now</button></div>';
   }
   function connectGoogle() {
@@ -873,6 +972,7 @@
     sheetError('Checking the key…');
     api({ action: 'ping' }, key).then(function (res) {
       if (!res || !res.ok) { throw new Error('Unexpected answer'); }
+      stashLocal();
       state.api = { key: key }; state.sample = false; state.raw = null; state.outbox = [];
       state.tasks = []; state.events = { date: today(), list: [] }; state.authError = false;
       save(); closeSheet(); renderAll();
@@ -881,6 +981,43 @@
     }).catch(function (err) {
       sheetError(err && err.auth ? 'That key doesn’t match. Run setup in the script again and copy the key from the log.' :
         'Couldn’t reach your Google script. Check the Wi-Fi and the address in config.js.');
+    });
+  }
+  /* One time after connecting: offer to copy the priorities and habits already on this Kindle. */
+  function stashLocal() {
+    var ws = weekStart(today());
+    state.localCopy = {
+      focus: (state.focus || []).map(function (f) { return { text: f.text, done: !!f.done }; }),
+      habits: ((state.habits && state.habits.list) || []).map(function (h) {
+        var wk = (state.habits.weeks && state.habits.weeks[ws]) || {};
+        return { name: h.name, days: (wk[h.id] || [0, 0, 0, 0, 0, 0, 0]).slice() };
+      }),
+      weekStart: ws
+    };
+    state.copyAsked = false;
+  }
+  function offerCopy() {
+    var lc = state.localCopy;
+    if (!lc || state.copyAsked || sheet || !state.raw) { return; }
+    var fl = focusList();
+    var remoteFocus = state.raw.tasks.filter(function (t) { return t.list === fl; }).length;
+    var remoteHabits = state.raw.habits ? state.raw.habits.list.length : 0;
+    var nf = !remoteFocus && fl ? lc.focus.length : 0, nh = !remoteHabits && state.raw.habits ? lc.habits.length : 0;
+    if (!nf && !nh) { state.copyAsked = true; state.localCopy = null; save(); return; }
+    openSheet({
+      title: 'Copy what’s on this Kindle?',
+      body: '<p>Your Google account has no priorities or habits yet. This Kindle has ' +
+        (nf ? nf + ' priorit' + (nf > 1 ? 'ies' : 'y') : '') + (nf && nh ? ' and ' : '') + (nh ? nh + ' habit' + (nh > 1 ? 's' : '') : '') + '.</p>' +
+        '<p class="small">Copying sends them to the “Focus” list in Google Tasks and the habits sheet, with this week’s ticks. Some may be the examples the dashboard started with; you can delete those afterwards. Starting fresh leaves Google empty.</p>',
+      cancelLabel: 'Start fresh', saveLabel: 'Copy them', noScrimClose: true,
+      onCancel: function () { state.copyAsked = true; state.localCopy = null; save(); },
+      onSave: function () {
+        if (nf) { lc.focus.forEach(function (f) { enqueue({ kind: 'task', type: 'add', id: 'tmp-' + uid(), list: fl, data: { title: f.text, done: f.done, atEnd: true } }); }); }
+        if (nh) { lc.habits.forEach(function (h) { enqueue({ kind: 'habit', type: 'add', id: 'tmp-' + uid(), data: { name: h.name, weekStart: lc.weekStart, days: h.days } }); }); }
+        state.copyAsked = true; state.localCopy = null; save();
+        renderFocus(); renderHabits(); toast('Copying to Google');
+        return true;
+      }
     });
   }
   function disconnectGoogle() {
@@ -912,7 +1049,12 @@
     switch (act) {
       case 'mi': menuAction(a.getAttribute('data-k')); break;
       case 'focus-toggle': {
-        var f = state.focus[find(state.focus, id)]; if (f) { f.done = !f.done; save(); renderFocus(); refocus('[data-act="focus-toggle"][data-id="' + id + '"]'); }
+        var f = state.focus[find(state.focus, id)];
+        if (f) {
+          if (focusSynced()) { enqueue({ kind: 'task', type: 'update', id: f.id, list: focusList(), data: { done: !f.done } }); }
+          else { f.done = !f.done; save(); }
+          renderFocus(); refocus('[data-act="focus-toggle"][data-id="' + id + '"]');
+        }
         break;
       }
       case 'task-toggle': {
@@ -928,7 +1070,11 @@
         var j = +a.getAttribute('data-j'), wk = state.habits.weeks[weekStart(today())];
         if (j > weekday(today())) { break; }
         if (!wk[id]) { wk[id] = [0, 0, 0, 0, 0, 0, 0]; }
-        wk[id][j] = wk[id][j] ? 0 : 1; save(); renderHabits(); refocus('[data-act="habit"][data-id="' + id + '"][data-j="' + j + '"]');
+        if (habitsSynced()) {
+          var wsH = weekStart(today());
+          enqueue({ kind: 'habit', type: 'set', id: id, data: { date: addDays(wsH, j), j: j, weekStart: wsH, done: !wk[id][j] } });
+        } else { wk[id][j] = wk[id][j] ? 0 : 1; save(); }
+        renderHabits(); refocus('[data-act="habit"][data-id="' + id + '"][data-j="' + j + '"]');
         break;
       }
       case 'shuffle': state.quote.shift = (state.quote.shift + 1) % QUOTES.length; save(); renderThought(); refocus('[data-act="shuffle"]'); break;
@@ -962,7 +1108,7 @@
         break;
       }
       case 'sheet-cancel': {
-        var opener = sheet && sheet.opener; closeSheet(); if (opener) { refocus(opener); }
+        var opener = sheet && sheet.opener, onCancel = sheet && sheet.onCancel; closeSheet(); if (onCancel) { onCancel(); } if (opener) { refocus(opener); }
         break;
       }
       case 'sheet-save': if (sheet && sheet.onSave && sheet.onSave()) { closeSheet(); } break;
@@ -971,7 +1117,7 @@
   function refocus(sel) { var el = $(sel); if (el) { el.focus(); } }
   function onKey(e) {
     if (e.key === 'Escape') {
-      if (sheet) { closeSheet(); return; }
+      if (sheet) { if (sheet.noScrimClose) { return; } closeSheet(); return; }
       if (menu) { var op = closeMenu(); if (op) { op.focus(); } }
     }
     if (e.key === 'Enter' && sheet && e.target.id === 'fPlace') { e.preventDefault(); findPlaces(); return; }
@@ -1040,7 +1186,8 @@
   fitHeight();
   scheduleMinute();
   refreshWeather(false);
-  if (connected()) { rederive(); renderTasks(); renderSchedule(); syncGoogle(false); }
+  if (connected() && state.copyAsked === undefined) { stashLocal(); save(); }
+  if (connected()) { rederive(); renderTasks(); renderSchedule(); renderFocus(); renderHabits(); syncGoogle(false); }
   window.addEventListener('resize', fitHeight);
 
   document.getElementById('app').addEventListener('click', onClick);

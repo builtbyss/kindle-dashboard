@@ -3,8 +3,10 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4 (live weather; tasks and calendar are sample data)';
+  var VERSION = '0.5 (live weather, Google Calendar and Tasks)';
   var KEY = 'tu.v1';
+  var CONFIG = window.TU_CONFIG || {};
+  var SYNC_EVERY = 5 * 60000;
   var W = 600, H = 680;
   var WX_EVERY = 30 * 60000;
 
@@ -137,6 +139,7 @@
     state.habits = { list: habits, weeks: {} };
     state.habits.weeks[weekStart(t)] = sampleWeek(habits, t);
     state.quote = { date: t, shift: 0 };
+    state.api = null; state.raw = null; state.outbox = [];
   }
   function load() {
     try { var raw = localStorage.getItem(KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
@@ -149,6 +152,7 @@
     var t = today();
     if (state.events.date !== t) {
       state.events = { date: t, list: state.sample ? sampleEvents() : [] };
+      if (connected()) { rederive(); }
     }
     if (state.quote.date !== t) { state.quote = { date: t, shift: 0 }; }
     var ws = weekStart(t);
@@ -188,13 +192,18 @@
   }
   function deg(v) { var r = Math.round(v); return (r < 0 ? '−' + (-r) : String(r)) + '°'; }
   function localClockOf(ms) { return fmtTime(minsOf(new Date(ms + state.settings.offsetMin * 60000)), true); }
+  var STALE = 45 * 60000;
   function syncHtml() {
-    var n = state.net, off = n && n.ok === false;
-    var t = n && n.lastOk ? localClockOf(n.lastOk) : '';
-    var label = (off ? 'Offline' : 'Status') + (t ? ', last updated ' + t : '') + (state.sample ? '. Tasks, calendar, focus and habits are sample data' : '') + '. Open status and settings.';
-    return '<button type="button" class="sync" data-act="settings" aria-label="' + label + '">' + icon(off ? 'cloudoff' : 'cloud') +
-      (t ? '<span>' + t + '</span>' : '') + (state.sample ? '<span class="smp">sample</span>' : '') + '</button>';
+    var n = state.net, off = n && n.ok === false, last = n && n.lastOk;
+    var stale = last && Date.now() - last > STALE;
+    var t = (off || stale) && last ? localClockOf(last) : '';
+    var pend = state.outbox && state.outbox.length ? ', ' + state.outbox.length + ' change' + (state.outbox.length > 1 ? 's' : '') + ' waiting to sync' : '';
+    var label = (off ? 'Offline' + (last ? ', last updated ' + localClockOf(last) : '') :
+      (last ? (stale ? 'Last updated ' + localClockOf(last) : 'Up to date') : 'Not updated yet')) + pend;
+    return '<button type="button" class="sync" data-act="settings" aria-label="' + label + '. Open status and settings.">' +
+      icon(off ? 'cloudoff' : 'cloud') + (t ? '<span>' + t + '</span>' : '') + (state.outbox && state.outbox.length ? '<span class="pc">' + state.outbox.length + '</span>' : '') + '</button>';
   }
+  function sampleMark() { return state.sample ? '<span class="smp">sample</span> ' : ''; }
   function renderHeader() {
     var d = nowLocal();
     var dateTxt = DAY_SHORT[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTH_SHORT[d.getUTCMonth()];
@@ -227,22 +236,28 @@
   function nowNext() {
     var m = minsOf(nowLocal()), list = sortedEvents(), nowId = '', nextId = '';
     list.forEach(function (e) {
+      if (e.allDay) { return; }
       if (e.start <= m && m < e.end && !nowId) { nowId = e.id; }
       if (!nextId && e.start > m) { nextId = e.id; }
     });
     return { m: m, nowId: nowId, nextId: nextId, key: nowId + '|' + nextId };
   }
-  function sortedEvents() { return state.events.list.slice().sort(function (a, b) { return a.start - b.start || a.end - b.end; }); }
+  function sortedEvents() {
+    return state.events.list.slice().sort(function (a, b) {
+      if (!!a.allDay !== !!b.allDay) { return a.allDay ? -1 : 1; }
+      return a.start - b.start || a.end - b.end;
+    });
+  }
   function renderSchedule() {
     var nn = nowNext(), list = sortedEvents();
-    schedKey = nn.key + '|' + list.map(function (e) { return e.end <= nn.m ? 'p' : ''; }).join('');
-    var h = head('schedule', 'Schedule', list.length + ' today', 'schedule') + '<div class="sec-b" id="schedBody"><ol class="list">';
+    schedKey = nn.key + '|' + list.map(function (e) { return !e.allDay && e.end <= nn.m ? 'p' : ''; }).join('');
+    var h = head('schedule', 'Schedule', sampleMark() + list.length + ' today', 'schedule') + '<div class="sec-b" id="schedBody"><ol class="list">';
     if (!list.length) { h += '<li class="empty">Nothing scheduled. The day is yours.</li>'; }
     list.forEach(function (e) {
-      var cls = e.id === nn.nowId ? ' now' : (e.end <= nn.m ? ' past' : '');
+      var cls = e.allDay ? ' allday' : e.id === nn.nowId ? ' now' : (e.end <= nn.m ? ' past' : '');
       var tag = e.id === nn.nowId ? '<span class="tag">Now</span>' : (e.id === nn.nextId ? '<span class="tag soft">Next</span>' : '');
-      h += '<li class="ev' + cls + '" data-ev="' + e.id + '"><div class="when"><b>' + fmtTime(e.start, false) + '</b><span>' + fmtTime(e.end, true) + '</span></div>' +
-        '<div class="what"><div class="et">' + esc(e.title) + tag + '</div>' + (e.loc ? '<div class="el">' + esc(e.loc) + '</div>' : '') + '</div>' +
+      h += '<li class="ev' + cls + '" data-ev="' + e.id + '"><div class="when">' + (e.allDay ? '<b>All day</b>' : '<b>' + fmtTime(e.start, false) + '</b><span>' + fmtTime(e.end, true) + '</span>') + '</div>' +
+        '<div class="what"><div class="et">' + esc(e.title) + tag + (e.pending ? '<span class="pend">pending</span>' : '') + '</div>' + (e.loc ? '<div class="el">' + esc(e.loc) + '</div>' : '') + '</div>' +
         more('event', e.id, e.title) + '</li>';
     });
     h += '</ol><button type="button" class="addrow" data-act="add-event"><span class="plus" aria-hidden="true">+</span>Add an appointment</button></div>';
@@ -280,7 +295,7 @@
     var t = today();
     var list = state.tasks.slice().sort(function (a, b) { return taskRank(a, t) - taskRank(b, t); });
     var open = state.tasks.filter(function (x) { return !x.done; }).length;
-    var h = head('tasks', 'Tasks and reminders', open + ' open', 'tasks') + '<div class="sec-b"><ul class="list">';
+    var h = head('tasks', 'Tasks and reminders', sampleMark() + open + ' open', 'tasks') + '<div class="sec-b"><ul class="list">';
     if (!list.length) { h += '<li class="empty">All clear. Add a task when something comes up.</li>'; }
     list.forEach(function (x) {
       h += '<li class="row' + (x.done ? ' done' : '') + '">' + chk('task-toggle', x.id, x.done, x.text) +
@@ -417,9 +432,15 @@
     } else if (m.type === 'event') {
       var ei = find(state.events.list, m.id);
       if (ei < 0) { return; }
-      if (k === 'edit') { eventForm(state.events.list[ei]); }
+      var ev = state.events.list[ei];
+      if (connected() && (ev.ro || ev.allDay)) { toast(ev.allDay ? 'Change all-day events in Google Calendar' : 'Change repeating or shared events in Google Calendar'); return; }
+      if (k === 'edit') { eventForm(ev); }
       else if (k === 'remove') {
-        confirmRemove('Remove this appointment?', state.events.list[ei].title, function () { state.events.list.splice(find(state.events.list, m.id), 1); save(); renderSchedule(); toast('Appointment removed'); });
+        confirmRemove('Remove this appointment?', ev.title, function () {
+          if (connected()) { enqueue({ kind: 'event', type: 'delete', id: ev.id, cal: ev.cal, data: {} }); }
+          else { state.events.list.splice(find(state.events.list, m.id), 1); save(); }
+          renderSchedule(); toast('Appointment removed');
+        });
       }
     } else if (m.type === 'task') {
       var ti = find(state.tasks, m.id);
@@ -427,7 +448,12 @@
       if (k === 'edit') { taskForm(state.tasks[ti], false); }
       else if (k === 'due') { taskForm(state.tasks[ti], true); }
       else if (k === 'remove') {
-        confirmRemove('Remove this task?', state.tasks[ti].text, function () { state.tasks.splice(find(state.tasks, m.id), 1); save(); renderTasks(); toast('Task removed'); });
+        var tk = state.tasks[ti];
+        confirmRemove('Remove this task?', tk.text, function () {
+          if (connected()) { enqueue({ kind: 'task', type: 'delete', id: tk.id, list: tk.list, data: {} }); }
+          else { state.tasks.splice(find(state.tasks, m.id), 1); save(); }
+          renderTasks(); toast('Task removed');
+        });
       }
     } else if (m.type === 'habit') {
       var hi = find(state.habits.list, m.id);
@@ -508,13 +534,18 @@
         if (!t) { sheetError('Write the task first.'); return false; }
         var d = readDue();
         if (d.error) { sheetError(d.error); return false; }
-        if (item) {
+        if (connected()) {
+          if (item) { enqueue({ kind: 'task', type: 'update', id: item.id, list: item.list, data: { title: t, due: d.due || null } }); }
+          else { enqueue({ kind: 'task', type: 'add', id: 'tmp-' + uid(), list: null, data: { title: t, due: d.due || null, done: false } }); }
+        } else if (item) {
           item.text = t; item.due = d.due || null;
           if (item.src === 'apple') { item.pending = true; }
+          save();
         } else {
           state.tasks.push({ id: uid(), text: t, due: d.due || null, done: false, src: 'google' });
+          save();
         }
-        save(); renderTasks(); toast(item ? (dueOnly ? 'Due date set' : 'Task updated') : 'Task added');
+        renderTasks(); toast(item ? (dueOnly ? 'Due date set' : 'Task updated') : 'Task added');
         return true;
       }
     });
@@ -532,9 +563,18 @@
         if (!title) { sheetError('Write what the appointment is.'); return false; }
         if (s < 0 || e < 0) { sheetError('Enter start and end times as HH:MM, for example 14:30.'); return false; }
         if (e <= s) { sheetError('The end time must be after the start time.'); return false; }
-        if (item) { item.title = title; item.start = s; item.end = e; item.loc = val('fLoc'); if (item.src === 'apple') { item.pending = true; } }
-        else { state.events.list.push({ id: uid(), title: title, start: s, end: e, loc: val('fLoc'), src: 'google' }); }
-        save(); renderSchedule(); toast(item ? 'Appointment updated' : 'Appointment added');
+        if (connected()) {
+          var evData = { title: title, startMin: s, endMin: e, loc: val('fLoc'), startMs: localMsToday(s), endMs: localMsToday(e) };
+          if (item) { enqueue({ kind: 'event', type: 'update', id: item.id, cal: item.cal, data: evData }); }
+          else { enqueue({ kind: 'event', type: 'add', id: 'tmp-' + uid(), cal: null, data: evData }); }
+        } else if (item) {
+          item.title = title; item.start = s; item.end = e; item.loc = val('fLoc'); if (item.src === 'apple') { item.pending = true; }
+          save();
+        } else {
+          state.events.list.push({ id: uid(), title: title, start: s, end: e, loc: val('fLoc'), src: 'google' });
+          save();
+        }
+        renderSchedule(); toast(item ? 'Appointment updated' : 'Appointment added');
         return true;
       }
     });
@@ -564,7 +604,7 @@
   var resetArmed = false, placeResults = [];
   function settingsSheet() {
     resetArmed = false; placeResults = [];
-    var st = state.settings, p = st.place, w = state.weather, fs = isFullscreen();
+    var st = state.settings, p = st.place, w = state.weather;
     openSheet({
       title: 'Status and settings',
       saveLabel: null, cancelLabel: 'Close',
@@ -577,8 +617,7 @@
           (p ? '<button type="button" class="btn" data-act="wx-now">Update now</button>' : '') + '</span></div>' +
         '<div class="setrow"><span>Time zone</span><span class="val"><button type="button" class="btn" data-act="tz" data-d="-30" aria-label="Earlier by 30 minutes">−</button><b id="tzVal">' + offsetLabel(st.offsetMin) + '</b><button type="button" class="btn" data-act="tz" data-d="30" aria-label="Later by 30 minutes">+</button></span></div>' +
         '<p class="small">' + (st.offsetSource === 'weather' ? 'Set automatically from your weather location.' : 'Set by hand. It updates automatically once weather loads.') + '</p>' +
-        '<div class="setrow"><span>Browser bar</span><button type="button" class="btn" data-act="fullscreen">' + (fs ? 'Show browser bar' : 'Hide browser bar') + '</button></div>' +
-        '<div class="setrow"><span>Data</span><span class="val">' + (state.sample ? 'Tasks, calendar, focus and habits are sample data' : 'Your data') + '</span></div>' +
+        googleSettings() +
         '<div class="setrow"><span>Saved on this Kindle</span><span class="val">' + (storageOk ? 'Yes' : 'No, saving failed') + '</span></div>' +
         '<div class="setrow"><span>Start over with fresh sample data</span><button type="button" class="btn" data-act="reset" id="resetBtn">Reset</button></div>' +
         '<div class="setrow"><span>Version</span><span class="val">' + VERSION + '</span></div>' +
@@ -608,23 +647,7 @@
     refreshWeather(true);
   }
 
-  /* ---------- Full screen (works only if the Kindle browser allows it) ---------- */
-  function isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
-  function toggleFullscreen() {
-    var el = document.documentElement;
-    try {
-      if (isFullscreen()) {
-        var ex = document.exitFullscreen || document.webkitExitFullscreen;
-        if (ex) { ex.call(document); }
-        closeSheet(); return;
-      }
-      var fn = el.requestFullscreen || el.webkitRequestFullscreen;
-      if (!fn) { sheetError('This browser can’t hide its bar.'); return; }
-      var r = fn.call(el);
-      if (r && r.then) { r.then(function () { closeSheet(); }, function () { sheetError('The browser refused to hide its bar.'); }); }
-      else { closeSheet(); }
-    } catch (e) { sheetError('The browser refused to hide its bar.'); }
-  }
+  /* ---------- Page height (fits the browser window; 680 px on the Kindle) ---------- */
   function fitHeight() {
     var h = Math.max(680, Math.min(window.innerHeight || 680, 900));
     if (h !== H) { H = h; $('#app').style.height = h + 'px'; keepEventInView(nowNext()); }
@@ -664,15 +687,216 @@
       var off = Math.round(d.utc_offset_seconds / 60), offChanged = off !== state.settings.offsetMin;
       state.weather = { temp: d.current.temperature_2m, code: d.current.weather_code, hi: d.daily.temperature_2m_max[0], lo: d.daily.temperature_2m_min[0], at: Date.now() };
       state.settings.offsetMin = off; state.settings.offsetSource = 'weather';
-      state.net = { ok: true, lastOk: Date.now() };
+      if (!connected()) { state.net = { ok: true, lastOk: Date.now() }; }
       save();
       if (offChanged) { ensureToday(); renderAll(); scheduleMinute(); } else { renderHeader(); }
       scheduleWeather(WX_EVERY);
     }).catch(function () {
       wxBusy = false; wxFails++;
-      state.net = { ok: false, lastOk: state.net ? state.net.lastOk : 0 };
+      if (!connected()) { state.net = { ok: false, lastOk: state.net ? state.net.lastOk : 0 }; }
       save(); renderHeader();
       scheduleWeather(Math.min(WX_EVERY, 5 * 60000 * Math.pow(2, wxFails - 1)));
+    });
+  }
+
+  /* ---------- Google connection ---------- */
+  function connected() { return !!(CONFIG.scriptUrl && state.api && state.api.key); }
+  function normKey(k) { return String(k || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+  function localMsToday(min) {
+    var p = today().split('-');
+    return Date.UTC(+p[0], +p[1] - 1, +p[2]) - state.settings.offsetMin * 60000 + min * 60000;
+  }
+  function postJSON(url, body, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var x = new XMLHttpRequest();
+      x.open('POST', url, true);
+      x.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
+      x.timeout = timeoutMs || 30000;
+      x.onload = function () {
+        if (x.status >= 200 && x.status < 300) {
+          try { resolve(JSON.parse(x.responseText)); } catch (e) { reject(new Error('Unreadable response')); }
+        } else { reject(new Error('Status ' + x.status)); }
+      };
+      x.onerror = function () { reject(new Error('Network error')); };
+      x.ontimeout = function () { reject(new Error('Timed out')); };
+      x.send(JSON.stringify(body));
+    });
+  }
+  function api(body, key) {
+    var req = Object.assign({ key: key || (state.api && state.api.key) }, body);
+    return postJSON(CONFIG.scriptUrl, req, 30000).then(function (res) {
+      if (res && res.error === 'unauthorized') { var e = new Error('unauthorized'); e.auth = true; throw e; }
+      return res;
+    });
+  }
+
+  /* Server data plus unsent local changes = what the screen shows. */
+  function deriveTasks() {
+    var list = ((state.raw && state.raw.tasks) || []).map(function (t) {
+      return { id: t.id, list: t.list, text: t.title, due: t.due || null, done: !!t.done, src: 'google' };
+    });
+    state.outbox.forEach(function (op) {
+      if (op.kind !== 'task') { return; }
+      if (op.type === 'add') {
+        list.push({ id: op.id, list: op.list, text: op.data.title, due: op.data.due || null, done: !!op.data.done, src: 'google', pending: true });
+        return;
+      }
+      var i = find(list, op.id);
+      if (i < 0) { return; }
+      if (op.type === 'delete') { list.splice(i, 1); return; }
+      var t = list[i];
+      if ('title' in op.data) { t.text = op.data.title; }
+      if ('due' in op.data) { t.due = op.data.due; }
+      if ('done' in op.data) { t.done = op.data.done; }
+      t.pending = true;
+    });
+    return list;
+  }
+  function deriveEvents() {
+    var t = today(), p = t.split('-');
+    var dayStart = Date.UTC(+p[0], +p[1] - 1, +p[2]) - state.settings.offsetMin * 60000, dayEnd = dayStart + 864e5;
+    var list = [];
+    ((state.raw && state.raw.events) || []).forEach(function (e) {
+      if (e.allDay) {
+        if (e.startDay <= t && t < e.endDay) { list.push({ id: e.id, cal: e.cal, title: e.title, loc: e.loc, allDay: true, start: -1, end: -1, ro: true, src: 'google' }); }
+        return;
+      }
+      if (e.end <= dayStart || e.start >= dayEnd) { return; }
+      list.push({ id: e.id, cal: e.cal, title: e.title, loc: e.loc, ro: !!e.ro, src: 'google',
+        start: Math.max(0, Math.round((e.start - dayStart) / 60000)), end: Math.min(1440, Math.round((e.end - dayStart) / 60000)) });
+    });
+    state.outbox.forEach(function (op) {
+      if (op.kind !== 'event') { return; }
+      if (op.type === 'add') {
+        list.push({ id: op.id, cal: null, title: op.data.title, loc: op.data.loc, start: op.data.startMin, end: op.data.endMin, src: 'google', pending: true });
+        return;
+      }
+      var i = find(list, op.id);
+      if (i < 0) { return; }
+      if (op.type === 'delete') { list.splice(i, 1); return; }
+      var e = list[i];
+      e.title = op.data.title; e.loc = op.data.loc; e.start = op.data.startMin; e.end = op.data.endMin; e.pending = true;
+    });
+    return list;
+  }
+  function rederive() {
+    if (!connected()) { return; }
+    state.tasks = deriveTasks();
+    state.events = { date: today(), list: deriveEvents() };
+  }
+
+  /* Queue a change, show it at once, and send it soon. Unsent changes survive restarts. */
+  function enqueue(op) {
+    if (op.id && op.id.indexOf('tmp-') === 0 && op.type !== 'add') {
+      var adds = state.outbox.filter(function (o) { return o.type === 'add' && o.id === op.id; });
+      if (adds.length) {
+        if (op.type === 'delete') { state.outbox = state.outbox.filter(function (o) { return o !== adds[0]; }); }
+        else { Object.assign(adds[0].data, op.data); }
+        save(); rederive(); updateSync(); scheduleFlush(); return;
+      }
+    }
+    var same = op.type === 'update' && state.outbox.filter(function (o) { return o.kind === op.kind && o.type === 'update' && o.id === op.id; })[0];
+    if (same) { Object.assign(same.data, op.data); }
+    else { op.at = Date.now(); state.outbox.push(op); }
+    save(); rederive(); updateSync(); scheduleFlush();
+  }
+  function opRequest(op) {
+    var d = op.data;
+    if (op.kind === 'task') {
+      if (op.type === 'add') { return { action: 'task.add', list: op.list, title: d.title, due: d.due || null, done: !!d.done }; }
+      if (op.type === 'delete') { return { action: 'task.delete', list: op.list, id: op.id }; }
+      var r = { action: 'task.update', list: op.list, id: op.id };
+      if ('title' in d) { r.title = d.title; }
+      if ('due' in d) { r.due = d.due; }
+      if ('done' in d) { r.done = d.done; }
+      return r;
+    }
+    if (op.type === 'add') { return { action: 'event.add', title: d.title, start: d.startMs, end: d.endMs, loc: d.loc }; }
+    if (op.type === 'delete') { return { action: 'event.delete', cal: op.cal, id: op.id }; }
+    return { action: 'event.update', cal: op.cal, id: op.id, title: d.title, start: d.startMs, end: d.endMs, loc: d.loc };
+  }
+  function flushOutbox() {
+    var op = state.outbox[0];
+    if (!op) { return Promise.resolve(); }
+    return api(opRequest(op)).then(function (res) {
+      if (res && (res.ok || res.error === 'not_found' || res.error === 'read_only' || res.error === 'bad_request')) {
+        state.outbox.shift(); save();
+        if (!res.ok) { toast(res.error === 'read_only' ? 'That event can only be changed in Google Calendar' : 'A change couldn’t be applied, so it was skipped'); }
+        return flushOutbox();
+      }
+      throw new Error((res && res.error) || 'Sync failed');
+    });
+  }
+  var gBusy = false, gTimer = null, gFails = 0, flushTimer = null;
+  function scheduleGoogle(ms) { clearTimeout(gTimer); gTimer = setTimeout(function () { syncGoogle(false); }, Math.max(15000, ms)); }
+  function scheduleFlush() { clearTimeout(flushTimer); flushTimer = setTimeout(function () { syncGoogle(false); }, 2500); }
+  function updateSync() { var sb = $('.sync'); if (sb && !sheet) { sb.outerHTML = syncHtml(); } }
+  function syncGoogle(force) {
+    if (!connected() || gBusy) { return; }
+    gBusy = true;
+    flushOutbox().then(function () { return api({ action: 'data', force: !!force }); }).then(function (res) {
+      if (!res || !res.ok) { throw new Error((res && res.error) || 'Sync failed'); }
+      gBusy = false; gFails = 0;
+      var before = JSON.stringify([state.tasks, state.events.list]);
+      state.raw = { tasks: res.tasks || [], events: res.events || [], defaultList: res.defaultList || null };
+      state.net = { ok: true, lastOk: Date.now() }; state.authError = false;
+      rederive(); save();
+      if (JSON.stringify([state.tasks, state.events.list]) !== before) { renderTasks(); renderSchedule(); }
+      updateSync();
+      scheduleGoogle(state.outbox.length ? 30000 : SYNC_EVERY);
+    }).catch(function (err) {
+      gBusy = false; gFails++;
+      if (err && err.auth) { state.authError = true; }
+      state.net = { ok: false, lastOk: state.net ? state.net.lastOk : 0 };
+      save(); updateSync();
+      scheduleGoogle(Math.min(30 * 60000, 60000 * Math.pow(2, gFails)));
+    });
+  }
+  function googleSettings() {
+    if (!CONFIG.scriptUrl) {
+      return '<div class="setrow"><span>Google</span><span class="val">Not set up yet</span></div><p class="small">Add your script address to config.js on GitHub first.</p>';
+    }
+    if (!connected()) {
+      return '<div class="setrow"><span>Google</span><span class="val">Not connected. Schedule and tasks show sample data.</span></div>' +
+        field('fKey', 'Secret key from your Google script', '', 'text', ' autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx-xxxx"') +
+        '<div class="btns"><button type="button" class="btn primary" data-act="g-connect">Connect</button></div>';
+    }
+    var n = state.net, st = state.authError ? 'The key was rejected. Disconnect and enter the current key.' :
+      (n && n.lastOk ? 'Connected. Last synced ' + localClockOf(n.lastOk) + (n.ok === false ? ', offline now' : '') : 'Connected. Waiting for the first sync');
+    var pend = state.outbox.length ? '<p class="small">' + state.outbox.length + ' change' + (state.outbox.length > 1 ? 's' : '') + ' waiting to be sent.</p>' : '';
+    return '<div class="setrow"><span>Google</span><span class="val">' + st + '</span></div>' + pend +
+      '<div class="btns"><button type="button" class="btn" data-act="g-disconnect">Disconnect</button><button type="button" class="btn primary" data-act="g-sync">Sync now</button></div>';
+  }
+  function connectGoogle() {
+    var key = normKey(val('fKey'));
+    if (key.length < 16) { sheetError('Type the whole key, including every group of letters and numbers.'); return; }
+    sheetError('Checking the key…');
+    api({ action: 'ping' }, key).then(function (res) {
+      if (!res || !res.ok) { throw new Error('Unexpected answer'); }
+      state.api = { key: key }; state.sample = false; state.raw = null; state.outbox = [];
+      state.tasks = []; state.events = { date: today(), list: [] }; state.authError = false;
+      save(); closeSheet(); renderAll();
+      toast('Connected. Loading your calendar and tasks');
+      syncGoogle(true);
+    }).catch(function (err) {
+      sheetError(err && err.auth ? 'That key doesn’t match. Run setup in the script again and copy the key from the log.' :
+        'Couldn’t reach your Google script. Check the Wi-Fi and the address in config.js.');
+    });
+  }
+  function disconnectGoogle() {
+    var waiting = state.outbox.length;
+    openSheet({
+      title: 'Disconnect Google?',
+      body: '<p>The dashboard forgets your key and goes back to sample data. Nothing in your Google account changes.' +
+        (waiting ? ' ' + waiting + ' unsent change' + (waiting > 1 ? 's' : '') + ' will be lost.' : '') + '</p>',
+      cancelLabel: 'Keep connected', saveLabel: 'Disconnect',
+      onSave: function () {
+        var off = state.settings.offsetMin, place = state.settings.place, src = state.settings.offsetSource, focus = state.focus, habits = state.habits, wx = state.weather;
+        seed(off);
+        state.settings.place = place; state.settings.offsetSource = src; state.focus = focus; state.habits = habits; state.weather = wx;
+        save(); renderAll(); toast('Disconnected from Google');
+        return true;
+      }
     });
   }
 
@@ -693,7 +917,11 @@
       }
       case 'task-toggle': {
         var k = state.tasks[find(state.tasks, id)];
-        if (k) { k.done = !k.done; if (k.src === 'apple') { k.pending = true; } save(); renderTasks(); refocus('[data-act="task-toggle"][data-id="' + id + '"]'); }
+        if (k) {
+          if (connected()) { enqueue({ kind: 'task', type: 'update', id: k.id, list: k.list, data: { done: !k.done } }); }
+          else { k.done = !k.done; if (k.src === 'apple') { k.pending = true; } save(); }
+          renderTasks(); refocus('[data-act="task-toggle"][data-id="' + id + '"]');
+        }
         break;
       }
       case 'habit': {
@@ -712,7 +940,9 @@
       case 'place-find': findPlaces(); break;
       case 'place-pick': pickPlace(+a.getAttribute('data-i')); break;
       case 'wx-now': closeSheet(); toast('Updating weather'); refreshWeather(true); break;
-      case 'fullscreen': toggleFullscreen(); break;
+      case 'g-connect': connectGoogle(); break;
+      case 'g-sync': closeSheet(); toast('Syncing with Google'); syncGoogle(true); break;
+      case 'g-disconnect': disconnectGoogle(); break;
       case 'due-chip': {
         dueChoice = a.getAttribute('data-due') || null;
         Array.prototype.forEach.call(document.querySelectorAll('.chip'), function (c) { c.setAttribute('aria-pressed', String(c === a)); });
@@ -745,6 +975,7 @@
       if (menu) { var op = closeMenu(); if (op) { op.focus(); } }
     }
     if (e.key === 'Enter' && sheet && e.target.id === 'fPlace') { e.preventDefault(); findPlaces(); return; }
+    if (e.key === 'Enter' && sheet && e.target.id === 'fKey') { e.preventDefault(); connectGoogle(); return; }
     if (e.key === 'Enter' && sheet && e.target.tagName === 'INPUT') {
       e.preventDefault();
       if (sheet.onSave && sheet.onSave()) { closeSheet(); }
@@ -768,13 +999,17 @@
     if (today() !== renderedDay) { ensureToday(); renderAll(); }
     else {
       updateClock();
+      var sb = $('.sync'); if (sb && !sheet) { sb.outerHTML = syncHtml(); }
       var nn = nowNext(), list = sortedEvents();
-      var key = nn.key + '|' + list.map(function (e) { return e.end <= nn.m ? 'p' : ''; }).join('');
+      var key = nn.key + '|' + list.map(function (e) { return !e.allDay && e.end <= nn.m ? 'p' : ''; }).join('');
       if (key !== schedKey) { renderSchedule(); }
     }
     scheduleMinute();
   }
-  function wake() { ensureToday(); renderAll(); scheduleMinute(); fitHeight(); refreshWeather(false); }
+  function wake() {
+    ensureToday(); renderAll(); scheduleMinute(); fitHeight(); refreshWeather(false);
+    if (connected() && (!state.net || !state.net.lastOk || Date.now() - state.net.lastOk > 60000)) { syncGoogle(false); }
+  }
   setInterval(function () {
     var n = Date.now();
     if (n - lastTick > 90000) { wake(); }
@@ -793,16 +1028,21 @@
     if (!ok) { document.documentElement.className += ' no-fgap'; }
   })();
   var loaded = load();
-  if (loaded && loaded.v === 1 && loaded.settings && loaded.habits && loaded.tasks) { state = loaded; }
+  if (loaded && loaded.v === 1 && loaded.settings && loaded.habits && loaded.tasks) {
+    state = loaded;
+    if (!state.outbox) { state.outbox = []; }
+    if (state.raw === undefined) { state.raw = null; }
+    if (state.api === undefined) { state.api = null; }
+  }
   else { seed(330); save(); }
   ensureToday();
   renderAll();
   fitHeight();
   scheduleMinute();
   refreshWeather(false);
+  if (connected()) { rederive(); renderTasks(); renderSchedule(); syncGoogle(false); }
   window.addEventListener('resize', fitHeight);
-  document.addEventListener('fullscreenchange', fitHeight);
-  document.addEventListener('webkitfullscreenchange', fitHeight);
+
   document.getElementById('app').addEventListener('click', onClick);
   document.addEventListener('keydown', onKey);
 })();

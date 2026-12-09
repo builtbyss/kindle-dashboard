@@ -3,5 +3,5 @@
    The address alone can't read anything: every request also needs your secret key,
    which you type once on the Kindle. */
 window.TU_CONFIG = {
-  scriptUrl: ''
+  scriptUrl: 'https://script.google.com/macros/s/AKfycbzMFo8k0tckLYv1wJAPthw3gBOD3LphszSthS09nbftOefgv9pIrAUYbBBiDQUhPaSb3A/exec'
 };
